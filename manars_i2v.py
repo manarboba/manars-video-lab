@@ -13,6 +13,8 @@ ROOT = Path(os.environ.get('MANARS_HOME', '/kaggle/working/manars' if Path('/kag
 ROOT.mkdir(parents=True, exist_ok=True)
 os.environ['HF_HOME'] = str(ROOT / 'cache')
 os.environ['HF_HUB_DISABLE_TELEMETRY'] = '1'
+os.environ['USE_TF'] = '0'
+os.environ['USE_FLAX'] = '0'
 LOG = ROOT / 'stages.jsonl'
 TORCH = None
 @contextmanager
@@ -52,7 +54,7 @@ def main():
         print(json.dumps(info), flush=True)
         (ROOT/'gpu.json').write_text(json.dumps(info,indent=2))
         if p.total_memory < 12*1024**3: raise RuntimeError('Less than 12 GiB; stop for memory-plan review')
-    pins={'diffusers':'0.35.1','transformers':'4.49.0','accelerate':'1.4.0','huggingface-hub':'0.34.4','safetensors':'0.6.2','sentencepiece':'0.2.0','imageio':'2.37.0','imageio-ffmpeg':'0.6.0','Pillow':'11.3.0'}
+    pins={'diffusers':'0.35.1','transformers':'4.49.0','accelerate':'1.4.0','huggingface-hub':'0.34.4','safetensors':'0.6.2','sentencepiece':'0.2.1','imageio':'2.37.0','imageio-ffmpeg':'0.6.0','Pillow':'11.3.0'}
     with stage('dependencies'):
         missing=[]
         for name,version in pins.items():
@@ -82,7 +84,7 @@ def main():
         print('SKIP completed generation:',output,flush=True); return
     with stage('load_model'):
         from diffusers import LTXImageToVideoPipeline
-        dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        dtype=torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
         print('Chosen 2B model:',model,'revision:',revision,'dtype:',dtype,flush=True)
         pipe=LTXImageToVideoPipeline.from_pretrained(model,revision=revision,torch_dtype=dtype,cache_dir=str(ROOT/'cache'/'hub'),low_cpu_mem_usage=True)
         # T4: fp16 + offload. SDPA is more efficient than sliced attention.
