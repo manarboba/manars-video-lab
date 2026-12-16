@@ -82,12 +82,26 @@ def main():
     output=run/'manars-first-test.mp4'
     if output.exists() and (run/'complete.json').exists():
         print('SKIP completed generation:',output,flush=True); return
+    import gc
+    from diffusers import LTXImageToVideoPipeline
+    dtype=torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
+    embedding_file=run/'prompt_embeddings.pt'
+    if not embedding_file.exists():
+        with stage('prompt_encoding'):
+            from transformers import T5EncoderModel, T5TokenizerFast
+            encoder=T5EncoderModel.from_pretrained(model,subfolder='text_encoder',revision=revision,torch_dtype=dtype,device_map={'':'cuda:0'},cache_dir=str(ROOT/'cache'/'hub'),low_cpu_mem_usage=True)
+            tokenizer=T5TokenizerFast.from_pretrained(model,subfolder='tokenizer',revision=revision,cache_dir=str(ROOT/'cache'/'hub'))
+            prompt_pipe=LTXImageToVideoPipeline(scheduler=None,vae=None,transformer=None,text_encoder=encoder,tokenizer=tokenizer)
+            with torch.inference_mode():
+                encoded=prompt_pipe.encode_prompt(prompt=prompt,negative_prompt=negative,do_classifier_free_guidance=True,device=torch.device('cuda'))
+            torch.save({k:v.cpu() for k,v in zip(['prompt_embeds','prompt_attention_mask','negative_prompt_embeds','negative_prompt_attention_mask'],encoded)},embedding_file)
+            del encoded,prompt_pipe,encoder,tokenizer
+            gc.collect(); torch.cuda.empty_cache()
+    else: print('SKIP cached prompt_encoding',flush=True)
+    embeddings=torch.load(embedding_file,map_location='cpu',weights_only=True)
     with stage('load_model'):
-        from diffusers import LTXImageToVideoPipeline
-        dtype=torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
         print('Chosen 2B model:',model,'revision:',revision,'dtype:',dtype,flush=True)
-        pipe=LTXImageToVideoPipeline.from_pretrained(model,revision=revision,torch_dtype=dtype,cache_dir=str(ROOT/'cache'/'hub'),low_cpu_mem_usage=True)
-        # T4: fp16 + offload. SDPA is more efficient than sliced attention.
+        pipe=LTXImageToVideoPipeline.from_pretrained(model,revision=revision,text_encoder=None,tokenizer=None,torch_dtype=dtype,cache_dir=str(ROOT/'cache'/'hub'),low_cpu_mem_usage=True)
         if a.low_memory: pipe.enable_sequential_cpu_offload()
         else: pipe.enable_model_cpu_offload()
         pipe.vae.enable_tiling()
@@ -103,7 +117,7 @@ def main():
         image.save(run/'reference-crop.png')
     with stage('inference'):
         with torch.inference_mode():
-            frames=pipe(image=image,prompt=prompt,negative_prompt=negative,width=832,height=480,num_frames=121,frame_rate=24,num_inference_steps=30,guidance_scale=3.0,generator=torch.Generator('cpu').manual_seed(91)).frames[0]
+            frames=pipe(image=image,**embeddings,width=832,height=480,num_frames=121,frame_rate=24,num_inference_steps=30,guidance_scale=3.0,generator=torch.Generator('cpu').manual_seed(91)).frames[0]
     with stage('export'):
         from diffusers.utils import export_to_video
         temporary=run/'partial.mp4'
